@@ -53,6 +53,7 @@ Other clients:
 | --- | --- |
 | `renderdoc_version` | Installed version vs. latest GitHub release |
 | `capture_program` | Launch a program, capture frames, open the first one |
+| `list_capture_targets`, `capture_running_program` | Capture from programs already running with RenderDoc injected |
 | `open_capture`, `close_capture`, `capture_summary` | Capture lifetime and overview |
 | `list_actions` | Draws, dispatches, clears, copies and markers, filterable |
 | `get_api_calls` | Recorded API calls and parameters for an action |
