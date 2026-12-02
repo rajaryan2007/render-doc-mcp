@@ -103,3 +103,12 @@ selected event. Resources are addressed by their integer id.
 Steps map to source lines when the shader was compiled with debug info, and to
 lines of the `get_shader` disassembly otherwise. Variable names come from the
 shader's debug info or SPIR-V names; registers are available either way.
+
+## Development
+
+```sh
+uv run pytest
+```
+
+The tests capture `vkcube --wsi xcb`, so they need RenderDoc, `vkcube`, a Vulkan GPU and
+an X11 display (XWayland works); without them they are skipped.
