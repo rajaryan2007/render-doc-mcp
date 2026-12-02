@@ -106,8 +106,9 @@ async def capture_program(
     rendering; pass `frame` to capture starting at a specific frame number instead.
     `output` is a path prefix for the .rdc files (RenderDoc appends the frame number);
     without it captures go to RenderDoc's temp directory. The program is terminated
-    afterwards unless `keep_running` is set. The first capture is opened for
-    inspection unless `open_first` is false.
+    afterwards unless `keep_running` is set; the returned `ident` then works with
+    capture_running_program. The first capture is opened for inspection unless
+    `open_first` is false.
     """
     resolved = shutil.which(executable) or executable
     options = {
@@ -131,6 +132,42 @@ async def capture_program(
         keep_running=keep_running,
         options=options,
     )
+    return await finish_capture(result, open_first)
+
+
+@mcp.tool()
+async def list_capture_targets() -> dict[str, Any]:
+    """List running programs that RenderDoc is injected into (launched by capture_program
+    with keep_running, `renderdoccmd capture`, qrenderdoc, or the in-application API)."""
+    return await call("list_capture_targets")
+
+
+@mcp.tool()
+async def capture_running_program(
+    ident: int,
+    num_frames: int = 1,
+    frame: int | None = None,
+    delay_seconds: float = 0.0,
+    timeout_seconds: float = 30.0,
+    force: bool = False,
+    open_first: bool = True,
+) -> dict[str, Any]:
+    """Capture frames from a running program found by list_capture_targets. `force`
+    takes the connection over from another client such as the RenderDoc UI."""
+    result = await call(
+        "capture_running",
+        timeout=timeout_seconds + 30,
+        ident=ident,
+        num_frames=num_frames,
+        frame=frame,
+        delay_seconds=delay_seconds,
+        timeout_seconds=timeout_seconds,
+        force=force,
+    )
+    return await finish_capture(result, open_first)
+
+
+async def finish_capture(result: dict[str, Any], open_first: bool) -> dict[str, Any]:
     if not result["captures"]:
         raise ToolError(
             f"no capture was made ({result['stopped']}, API: {result['api'] or 'none seen'})\n"

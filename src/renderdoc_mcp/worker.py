@@ -1003,6 +1003,49 @@ def execute_python(code):
 # ---- capturing --------------------------------------------------------------
 
 
+def collect_captures(target, num_frames, frame, delay_seconds, timeout_seconds):
+    """Request captures from a connected target and wait until they are written.
+
+    The request goes out as soon as the program reports a graphics API, either
+    immediately for a program that is already rendering or on its RegisterAPI message.
+    """
+    api = target.GetAPI() or None
+    trigger_at = None
+    captures = []
+
+    def schedule():
+        nonlocal trigger_at
+        if frame is None:
+            trigger_at = time.monotonic() + delay_seconds
+        else:
+            target.QueueCapture(frame, num_frames)
+
+    if api:
+        schedule()
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        msg = target.ReceiveMessage(None)
+        kind = msg.type
+        if kind == rd.TargetControlMessageType.Disconnected:
+            return api, captures, "program exited"
+        if kind == rd.TargetControlMessageType.RegisterAPI and api is None:
+            api = msg.apiUse.name
+            schedule()
+        elif kind == rd.TargetControlMessageType.NewCapture:
+            new = msg.newCapture
+            captures.append({"path": new.path, "frame": new.frameNumber, "api": new.api, "bytes": new.byteSize})
+            if len(captures) == num_frames:
+                return api, captures, "captured"
+        elif kind == rd.TargetControlMessageType.Busy:
+            raise RequestError(f"program is already connected to {msg.busy.clientName}; retry with force")
+        if trigger_at is not None and time.monotonic() >= trigger_at:
+            target.TriggerCapture(num_frames)
+            trigger_at = None
+        if kind == rd.TargetControlMessageType.Noop:
+            time.sleep(0.05)
+    return api, captures, "timed out"
+
+
 @rpc
 def capture(executable, args="", working_dir="", env=None, capture_template="", num_frames=1,
             frame=None, delay_seconds=3.0, timeout_seconds=60.0, keep_running=False, options=None):
@@ -1025,45 +1068,77 @@ def capture(executable, args="", working_dir="", env=None, capture_template="", 
         raise RequestError(f"launched {executable} but could not connect to it")
 
     pid = target.GetPID()
-    captures = []
-    api = None
-    trigger_at = None
-    stopped = "timed out"
     try:
-        deadline = time.monotonic() + timeout_seconds
-        while time.monotonic() < deadline:
-            msg = target.ReceiveMessage(None)
-            kind = msg.type
-            if kind == rd.TargetControlMessageType.Disconnected:
-                stopped = "program exited"
-                break
-            if kind == rd.TargetControlMessageType.RegisterAPI and api is None:
-                api = msg.apiUse.name
-                if frame is None:
-                    trigger_at = time.monotonic() + delay_seconds
-                else:
-                    target.QueueCapture(frame, num_frames)
-            elif kind == rd.TargetControlMessageType.NewCapture:
-                new = msg.newCapture
-                captures.append({"path": new.path, "frame": new.frameNumber, "api": new.api,
-                                 "bytes": new.byteSize})
-                if len(captures) == num_frames:
-                    stopped = "captured"
-                    break
-            elif kind == rd.TargetControlMessageType.Busy:
-                raise RequestError(f"program is already connected to {msg.busy.clientName}")
-            if trigger_at is not None and time.monotonic() >= trigger_at:
-                target.TriggerCapture(num_frames)
-                trigger_at = None
-            if kind == rd.TargetControlMessageType.Noop:
-                time.sleep(0.05)
+        api, captures, stopped = collect_captures(target, num_frames, frame, delay_seconds, timeout_seconds)
     finally:
         target.Shutdown()
         if not keep_running and pid:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
-    return {"pid": pid, "api": api, "captures": captures, "stopped": stopped,
+    return {"pid": pid, "ident": launched.ident, "api": api, "captures": captures, "stopped": stopped,
             "still_running": keep_running}
+
+
+def reported_api(target, wait_seconds=0.5):
+    """The graphics API a freshly connected target announces, if it has one yet."""
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        msg = target.ReceiveMessage(None)
+        if msg.type == rd.TargetControlMessageType.RegisterAPI:
+            return msg.apiUse.name
+        if msg.type == rd.TargetControlMessageType.Noop:
+            time.sleep(0.02)
+    return target.GetAPI() or None
+
+
+@rpc
+def list_capture_targets():
+    targets = []
+    ident = rd.EnumerateRemoteTargets("", 0)
+    while ident:
+        # Without forcing, connecting does not disturb a client that is already attached.
+        target = rd.CreateTargetControl("", ident, "renderdoc-mcp", False)
+        entry = {"ident": ident}
+        if target is None:
+            entry["status"] = "unreachable"
+        else:
+            entry.update(program=target.GetTarget(), pid=target.GetPID(), api=reported_api(target))
+            busy = target.GetBusyClient()
+            if busy:
+                entry["connected_client"] = busy
+            target.Shutdown()
+        targets.append(entry)
+        ident = rd.EnumerateRemoteTargets("", ident)
+    return {"targets": targets}
+
+
+def process_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@rpc
+def capture_running(ident, num_frames=1, frame=None, delay_seconds=0.0, timeout_seconds=30.0, force=False):
+    # A target serves one client at a time and notices a previous client leaving only
+    # after a short delay, so a connection made right after another one can be dropped.
+    for _ in range(5):
+        target = rd.CreateTargetControl("", ident, "renderdoc-mcp", force)
+        if target is None:
+            raise RequestError(f"no RenderDoc target is listening on ident {ident}")
+        try:
+            if not target.Connected():
+                raise RequestError(f"target {ident} is connected to {target.GetBusyClient()}; retry with force")
+            pid = target.GetPID()
+            api, captures, stopped = collect_captures(target, num_frames, frame, delay_seconds, timeout_seconds)
+        finally:
+            target.Shutdown()
+        if captures or api or not process_alive(pid):
+            break
+        time.sleep(0.5)
+    return {"pid": pid, "ident": ident, "api": api, "captures": captures, "stopped": stopped}
 
 
 # ---- transport --------------------------------------------------------------
