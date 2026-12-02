@@ -426,18 +426,62 @@ async def debug_shader(
     view: int = 0,
     group: list[int] | None = None,
     thread: list[int] | None = None,
-    max_steps: int = 200,
 ) -> dict[str, Any]:
-    """Step through a shader invocation and report its inputs, the variables each step
-    changed (up to `max_steps` steps) and every variable's final value.
+    """Run a shader invocation to completion and summarise it: inputs, final outputs,
+    locals at the end, and the steps that produced NaN/Inf or sampled textures.
 
     pixel: needs x, y (optionally sample and primitive). vertex: needs the vertex number
     within the draw. compute: needs group and thread as [x, y, z].
+
+    The trace is kept until the next debug_shader call: walk it with debug_steps,
+    inspect any point with debug_variables, and follow one value with
+    debug_variable_history. Steps map to source lines when the shader has debug info
+    and to disassembly lines otherwise.
     """
     return await call(
         "debug_shader", mode=mode, event_id=event_id, x=x, y=y, sample=sample, primitive=primitive,
-        vertex=vertex, instance=instance, view=view, group=group, thread=thread, max_steps=max_steps,
+        vertex=vertex, instance=instance, view=view, group=group, thread=thread,
     )
+
+
+@mcp.tool()
+async def debug_steps(
+    start: int = 1,
+    count: int = 50,
+    line: int | None = None,
+    disassembly_line: int | None = None,
+    watch: list[str] | None = None,
+    events_only: bool = False,
+) -> dict[str, Any]:
+    """List steps of the current shader trace: the instruction executed (source line and
+    disassembly), the registers it changed and the source variables they belong to.
+
+    Filters: `line` / `disassembly_line` act like breakpoints, `watch` keeps only changes
+    to the named source variables or registers, `events_only` keeps steps that produced
+    NaN/Inf, sampled a texture or hit a debug break. Continue from `next_start`.
+    Step 0 is the initial state.
+    """
+    return await call(
+        "debug_steps", start=start, count=count, line=line, disassembly_line=disassembly_line,
+        watch=watch or [], events_only=events_only,
+    )
+
+
+@mcp.tool()
+async def debug_variables(
+    step: int | None = None, names: list[str] | None = None, include_registers: bool = False
+) -> dict[str, Any]:
+    """Show every source variable in scope at a step of the current shader trace (the last
+    step by default), with the next instruction and call stack. Raw registers are included
+    when asked for or when the shader has no variable names."""
+    return await call("debug_variables", step=step, names=names or [], include_registers=include_registers)
+
+
+@mcp.tool()
+async def debug_variable_history(name: str, start: int = 0, limit: int = 100) -> dict[str, Any]:
+    """Follow one source variable or register through the current shader trace, listing
+    each step that changed it with the instruction responsible and the new value."""
+    return await call("debug_variable_history", name=name, start=start, limit=limit)
 
 
 @mcp.tool()

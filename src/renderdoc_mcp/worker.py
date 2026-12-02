@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -133,6 +134,7 @@ class Replay:
         self.textures = {}
         self.buffers = {}
         self.event = None
+        self.debug = None
 
     def close(self):
         if self.controller is not None:
@@ -895,9 +897,209 @@ def start_trace(event_id, mode, x, y, sample, primitive, vertex, instance, view,
     raise RequestError("mode must be pixel, vertex or compute")
 
 
+PATH_TOKEN = re.compile(r"\[\d+\]|[^.\[\]]+")
+
+
+def mapping_tuple(mapping):
+    refs = tuple((r.name, r.component, ename(r.type)) for r in mapping.variables)
+    return mapping.name, ename(mapping.type), mapping.rows, mapping.columns, refs
+
+
+def register_base(path):
+    return PATH_TOKEN.findall(path)[0]
+
+
+def register_value(node):
+    members = node.get("members")
+    if isinstance(members, list):
+        return {m["name"]: register_value(m) for m in members}
+    return node.get("value", members)
+
+
+def flatten(node):
+    """Scalar values of a register in declaration order, row-major for matrices."""
+    members = node.get("members")
+    if isinstance(members, list):
+        return [v for m in members for v in flatten(m)]
+    value = node.get("value")
+    if not isinstance(value, list):
+        return [] if value is None else [value]
+    return [v for row in value for v in (row if isinstance(row, list) else [row])]
+
+
+def lookup(registers, path):
+    node = registers.get(path)
+    if node is not None:
+        return node
+    tokens = PATH_TOKEN.findall(path)
+    node = registers.get(tokens[0]) if tokens else None
+    for token in tokens[1:]:
+        members = node.get("members") if node else None
+        if not isinstance(members, list):
+            return None
+        suffix = token if token.startswith("[") else "." + token
+        node = next((m for m in members if m["name"] == token), None) or next(
+            (m for m in members if m["name"].endswith(suffix)), None)
+    return node
+
+
+def shaped(values, rows, columns):
+    if len(values) == 1:
+        return values[0]
+    if rows > 1 and columns > 0 and len(values) == rows * columns:
+        return [values[r * columns:(r + 1) * columns] for r in range(rows)]
+    return values
+
+
+SHADER_EVENTS = ("GeneratedNanOrInf", "SampleLoadGather", "DebugBreak")
+RESOURCE_REFS = ("ReadOnlyResource", "ReadWriteResource", "Sampler")
+
+
+class DebugSession:
+    """A finished shader trace, kept as plain data so it can be queried after the
+    replay moves on.
+
+    State k holds every register after k steps; steps[k] records the instruction
+    about to run in that state and the changes that produced it, so the
+    instruction executed to reach state k is steps[k - 1]'s next instruction.
+    """
+
+    def __init__(self, event_id, target, trace, refl, disassembly):
+        self.event_id = event_id
+        self.target = target
+        self.stage = ename(trace.stage)
+        self.shader = replay.res(refl.resourceId)
+        self.files = [(f.filename, f.contents.splitlines()) for f in refl.debugInfo.files]
+        self.disassembly = disassembly.splitlines()
+        self.globals = [mapping_tuple(m) for m in trace.sourceVars]
+        self.locations = {}
+        for info in trace.instInfo:
+            line = info.lineInfo
+            self.locations[info.instruction] = (
+                line.fileIndex, line.lineStart, line.disassemblyLine, [mapping_tuple(m) for m in info.sourceVars])
+        self.initial = {v.name: var_to_json(v) for v in [*trace.inputs, *trace.constantBlocks]}
+        self.steps = []  # (next instruction, events, callstack, [(register, value or None if removed)])
+
+    def record(self, state):
+        changes = []
+        for change in state.changes:
+            if change.after.name:
+                changes.append((change.after.name, var_to_json(change.after)))
+            elif change.before.name:
+                changes.append((change.before.name, None))
+        events = [e for e in SHADER_EVENTS if state.flags & getattr(rd.ShaderEvents, e)]
+        self.steps.append((state.nextInstruction, events, tuple(state.callstack), changes))
+
+    def check_step(self, step):
+        last = len(self.steps) - 1
+        if step is None:
+            return last
+        if not 0 <= step <= last:
+            raise RequestError(f"step must be between 0 and {last}")
+        return step
+
+    def apply(self, registers, step):
+        for name, value in self.steps[step][3]:
+            if value is None:
+                registers.pop(name, None)
+            else:
+                registers[name] = value
+
+    def registers_at(self, step):
+        registers = dict(self.initial)
+        for k in range(step + 1):
+            self.apply(registers, k)
+        return registers
+
+    def executed(self, step):
+        return self.steps[step - 1][0] if step > 0 else None
+
+    def step_location(self, step):
+        if step == 0:
+            return {"initialisation": True}
+        return self.location(self.executed(step))
+
+    def location(self, instruction):
+        out = {"instruction": instruction}
+        loc = self.locations.get(instruction)
+        if loc is None:
+            return out
+        file_index, line, disassembly_line, _ = loc
+        if 0 <= file_index < len(self.files):
+            name, lines = self.files[file_index]
+            out["source"] = f"{name}:{line}"
+            if 0 < line <= len(lines):
+                out["code"] = lines[line - 1].strip()
+        if 0 < disassembly_line <= len(self.disassembly):
+            out["disassembly_line"] = disassembly_line
+            out["disassembly"] = self.disassembly[disassembly_line - 1].strip()
+        return out
+
+    def in_scope(self, instruction):
+        loc = self.locations.get(instruction)
+        return self.globals + (loc[3] if loc else [])
+
+    def source_names(self, instruction):
+        names = {}
+        for name, _, _, _, refs in self.in_scope(instruction):
+            for ref_name, _, _ in refs:
+                names.setdefault(register_base(ref_name), set()).add(name)
+        return names
+
+    @staticmethod
+    def evaluate(mapping, registers):
+        """Value of a source variable, or None while none of its components are assigned."""
+        name, type_name, rows, columns, refs = mapping
+        if refs and refs[0][2] in RESOURCE_REFS:
+            return {"name": name, "resource": refs[0][0]}
+        values = []
+        for ref_name, component, _ in refs:
+            node = lookup(registers, ref_name)
+            flat = flatten(node) if node else []
+            values.append(flat[component] if component < len(flat) else None)
+        if all(v is None for v in values):
+            return None
+        return {"name": name, "type": type_name, "value": shaped(values, rows, columns)}
+
+    def values(self, mappings, registers):
+        return [var for var in (self.evaluate(m, registers) for m in mappings) if var is not None]
+
+    def summary(self):
+        last = len(self.steps) - 1
+        end = self.registers_at(last)
+        events = {e: [k for k, step in enumerate(self.steps) if e in step[1]] for e in SHADER_EVENTS}
+        global_names = {m[0] for m in self.globals}
+
+        def kind(mapping):
+            return mapping[4][0][2] if mapping[4] else None
+
+        return {
+            "event_id": self.event_id,
+            "stage": self.stage,
+            "target": self.target,
+            "shader": self.shader,
+            "total_steps": len(self.steps),
+            "source_files": [name for name, _ in self.files],
+            "source_mapped": any(loc[0] >= 0 for loc in self.locations.values()),
+            "inputs": self.values([m for m in self.globals if kind(m) == "Input"], self.initial),
+            "outputs": self.values([m for m in self.globals if kind(m) == "Variable"], end),
+            "locals_at_end": self.values([m for m in self.in_scope(self.steps[last][0])
+                                          if m[0] not in global_names and kind(m) not in RESOURCE_REFS], end),
+            "nan_or_inf_steps": events["GeneratedNanOrInf"][:20],
+            "sample_steps": len(events["SampleLoadGather"]),
+            "debug_break_steps": events["DebugBreak"][:20],
+        }
+
+
+def debug_session():
+    if replay.debug is None:
+        raise RequestError("no shader has been debugged yet; call debug_shader first")
+    return replay.debug
+
+
 @rpc
 def debug_shader(mode, event_id=None, x=None, y=None, sample=None, primitive=None, vertex=None,
-                 instance=0, view=0, group=None, thread=None, max_steps=200):
+                 instance=0, view=0, group=None, thread=None):
     event_id = replay.seek(event_id)
     ctl = replay.ctl
     if not ctl.GetAPIProperties().shaderDebugging:
@@ -907,37 +1109,116 @@ def debug_shader(mode, event_id=None, x=None, y=None, sample=None, primitive=Non
         raise RequestError("nothing to debug here")
     try:
         if trace.debugger is None:
-            raise RequestError("nothing to debug here: no fragment was rasterised or the shader is unsupported")
-        steps = []
-        latest = {}
-        total = 0
+            hint = " (pixel_history shows which draws touched this pixel)" if mode == "pixel" else ""
+            raise RequestError(f"nothing to debug: no invocation ran for this {mode} or the shader is unsupported{hint}")
+        _, _, pipeline, refl = bound_shader(event_id, trace.stage)
+        target = {"mode": mode}
+        if mode == "pixel":
+            target.update(x=x, y=y, sample=sample, primitive=primitive)
+        elif mode == "vertex":
+            target.update(vertex=vertex, instance=instance)
+        else:
+            target.update(group=list(group), thread=list(thread))
+        disassembly = ctl.DisassembleShader(pipeline, refl, ctl.GetDisassemblyTargets(True)[0])
+        session = DebugSession(event_id, target, trace, refl, disassembly)
         while states := ctl.ContinueDebug(trace.debugger):
             for state in states:
-                total += 1
-                changes = [var_to_json(c.after) for c in state.changes if c.after.name]
-                for change in changes:
-                    latest[change["name"]] = change
-                if len(steps) >= max_steps:
-                    continue
-                step = {"step": state.stepIndex, "instruction": state.nextInstruction}
-                if state.nextInstruction < len(trace.instInfo):
-                    line = trace.instInfo[state.nextInstruction].lineInfo
-                    if line.fileIndex >= 0:
-                        step["file"] = line.fileIndex
-                        step["line"] = line.lineStart
-                if changes:
-                    step["changes"] = changes
-                steps.append(step)
-        return {
-            "event_id": event_id,
-            "stage": ename(trace.stage),
-            "inputs": [var_to_json(v) for v in trace.inputs],
-            "total_steps": total,
-            "steps": steps,
-            "final_values": list(latest.values()),
-        }
+                session.record(state)
     finally:
         ctl.FreeTrace(trace)
+    replay.debug = session
+    return session.summary()
+
+
+@rpc
+def debug_steps(start=1, count=50, line=None, disassembly_line=None, watch=(), events_only=False):
+    session = debug_session()
+    watched = set(watch)
+    rows = []
+    step = max(start, 0)
+    while step < len(session.steps) and len(rows) < count:
+        k, step = step, step + 1
+        _, events, callstack, changes = session.steps[k]
+        instruction = session.executed(k)
+        location = session.step_location(k)
+        if line is not None and location.get("source", "").rpartition(":")[2] != str(line):
+            continue
+        if disassembly_line is not None and location.get("disassembly_line") != disassembly_line:
+            continue
+        if events_only and not events:
+            continue
+        names = session.source_names(instruction) if instruction is not None else {}
+        shown = []
+        for register, value in changes:
+            sources = sorted(names.get(register, ()))
+            if watched and register not in watched and not watched.intersection(sources):
+                continue
+            entry = {"register": register}
+            if sources:
+                entry["source"] = sources
+            entry["value"] = register_value(value) if value is not None else "<out of scope>"
+            shown.append(entry)
+        if watched and not shown:
+            continue
+        row = {"step": k, **location}
+        if callstack:
+            row["function"] = callstack[-1]
+        if events:
+            row["events"] = events
+        row["changes"] = shown
+        rows.append(row)
+    out = {"total_steps": len(session.steps), "steps": rows}
+    if step < len(session.steps):
+        out["next_start"] = step
+    return out
+
+
+@rpc
+def debug_variables(step=None, names=(), include_registers=False):
+    session = debug_session()
+    step = session.check_step(step)
+    registers = session.registers_at(step)
+    instruction, _, callstack, _ = session.steps[step]
+    wanted = set(names)
+    variables = session.values([m for m in session.in_scope(instruction) if not wanted or m[0] in wanted],
+                               registers)
+    out = {"step": step, "next": session.location(instruction), "callstack": list(callstack),
+           "variables": variables}
+    if include_registers or not variables:
+        out["registers"] = {name: register_value(node) for name, node in registers.items()
+                            if not wanted or name in wanted}
+    return out
+
+
+@rpc
+def debug_variable_history(name, start=0, limit=100):
+    session = debug_session()
+    registers = dict(session.initial)
+    history = []
+    known = False
+    for k, (next_instruction, _, _, changes) in enumerate(session.steps):
+        session.apply(registers, k)
+        if len(history) >= limit:
+            break
+        if k < start:
+            continue
+        changed = {register for register, _ in changes}
+        mappings = [m for m in session.in_scope(next_instruction) if m[0] == name]
+        if mappings:
+            known = True
+            for mapping in mappings:
+                if changed.intersection(register_base(ref[0]) for ref in mapping[4]):
+                    var = session.evaluate(mapping, registers)
+                    value = var["value"] if var else "<out of scope>"
+                    history.append({"step": k, **session.step_location(k), "value": value})
+        elif name in registers:
+            known = True
+            if name in changed:
+                history.append({"step": k, **session.step_location(k), "value": register_value(registers[name])})
+    if not known:
+        in_scope = sorted({m[0] for k in session.locations for m in session.in_scope(k)})
+        raise RequestError(f"'{name}' is neither a source variable nor a register; source variables: {in_scope}")
+    return {"name": name, "changes": history}
 
 
 # ---- diagnostics ------------------------------------------------------------

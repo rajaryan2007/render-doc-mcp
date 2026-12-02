@@ -16,11 +16,11 @@ class Tools:
     def __init__(self, client):
         self.client = client
 
-    async def raw(self, name, **arguments):
-        return await self.client.call_tool(name, arguments)
+    async def raw(self, tool, /, **arguments):
+        return await self.client.call_tool(tool, arguments)
 
-    async def __call__(self, name, **arguments):
-        result = await self.raw(name, **arguments)
+    async def __call__(self, tool, /, **arguments):
+        result = await self.raw(tool, **arguments)
         text = next(c.text for c in result.content if c.type == "text")
         if result.is_error:
             raise ToolFailed(text)

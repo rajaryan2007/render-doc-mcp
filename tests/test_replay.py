@@ -2,7 +2,6 @@ import base64
 import struct
 
 import pytest
-
 from conftest import ToolFailed
 
 pytestmark = pytest.mark.anyio
@@ -39,7 +38,7 @@ async def test_pipeline_state(tools, draw):
 
 async def test_shader_reflection_and_disassembly(tools, draw):
     shader = await tools("get_shader", event_id=draw["event_id"], stage="vs")
-    assert [o["builtin"] for o in shader["outputs"]][0] == "Position"
+    assert shader["outputs"][0]["builtin"] == "Position"
     assert shader["constant_blocks"][0]["name"] == "ubuf"
     assert "OpEntryPoint" in shader["disassembly"] or "main" in shader["disassembly"]
 
@@ -52,8 +51,8 @@ async def test_constant_buffer_contents_match_buffer_bytes(tools, draw):
                       length=64, format="float32")
     # std140 mat4 is column-major in memory; reflection reports rows.
     columns = [raw["values"][i:i + 4] for i in range(0, 16, 4)]
-    rows = [[column[r] for column in columns] for r in range(4)]
-    assert sum(rows, []) == pytest.approx(sum(mvp, []))
+    from_memory = [column[r] for r in range(4) for column in columns]
+    assert from_memory == pytest.approx([value for row in mvp for value in row])
 
 
 async def test_pixel_shader_samples_texture(tools, draw):
@@ -95,17 +94,47 @@ async def test_pixel_values_and_history(tools, draw):
 async def test_mesh_outputs(tools, draw):
     mesh = await tools("get_mesh_data", event_id=draw["event_id"], stage="vs_out", count=3)
     assert mesh["num_indices"] == 36
-    assert [a["name"] for a in mesh["attributes"]][0] == "gl_Position"
+    assert mesh["attributes"][0]["name"] == "gl_Position"
     assert all(len(v["gl_Position"]) == 4 for v in mesh["vertices"])
 
 
-async def test_debug_pixel_shader(tools, draw):
+async def test_debugged_pixel_output_matches_rendered_pixel(tools, draw):
     state = await tools("get_pipeline_state", event_id=draw["event_id"])
     x, y = viewport_center(state)
-    trace = await tools("debug_shader", mode="pixel", event_id=draw["event_id"], x=x, y=y, max_steps=5)
+    trace = await tools("debug_shader", mode="pixel", event_id=draw["event_id"], x=x, y=y)
     assert trace["stage"] == "Pixel"
-    assert trace["total_steps"] > 0
-    assert len(trace["steps"]) == 5
+    assert trace["nan_or_inf_steps"] == []
+    output = next(o for o in trace["outputs"] if o["name"] == "uFragColor")
+    pixel = await tools("pick_pixel", event_id=draw["event_id"], x=x, y=y)
+    assert output["value"] == pytest.approx(pixel["value"], abs=1 / 255 + 1e-6)
+
+
+async def test_debug_steps_locate_output_write(tools, draw):
+    state = await tools("get_pipeline_state", event_id=draw["event_id"])
+    x, y = viewport_center(state)
+    await tools("debug_shader", mode="pixel", event_id=draw["event_id"], x=x, y=y)
+    steps = await tools("debug_steps", watch=["uFragColor"])
+    write = steps["steps"][-1]
+    assert "uFragColor" in write["disassembly"]
+    assert write["changes"][0]["source"] == ["uFragColor"]
+
+
+async def test_debug_variable_history_agrees_with_variables(tools, draw):
+    state = await tools("get_pipeline_state", event_id=draw["event_id"])
+    x, y = viewport_center(state)
+    await tools("debug_shader", mode="pixel", event_id=draw["event_id"], x=x, y=y)
+    first = (await tools("debug_variable_history", name="normal"))["changes"][0]
+    at_step = await tools("debug_variables", step=first["step"], names=["normal"])
+    assert at_step["variables"][0]["value"] == pytest.approx(first["value"])
+    with pytest.raises(ToolFailed, match="neither a source variable nor a register"):
+        await tools("debug_variable_history", name="no_such_variable")
+
+
+async def test_debugged_vertex_matches_post_transform_data(tools, draw):
+    trace = await tools("debug_shader", mode="vertex", event_id=draw["event_id"], vertex=5)
+    position = next(o for o in trace["outputs"] if o["name"] == "gl_Position")["value"]
+    mesh = await tools("get_mesh_data", event_id=draw["event_id"], stage="vs_out", start=5, count=1)
+    assert position == pytest.approx(mesh["vertices"][0]["gl_Position"])
 
 
 async def test_resource_usage(tools, draw):

@@ -1,7 +1,6 @@
 import asyncio
 import os
 import signal
-import subprocess
 
 import pytest
 
@@ -19,8 +18,10 @@ async def test_capture_running_program(tools, vkcube, tmp_path):
     existing = {t["pid"] for t in (await tools("list_capture_targets"))["targets"]}
     # renderdoccmd returns once the program is launched with RenderDoc injected; its exit
     # status is not an error code here.
-    subprocess.run(["renderdoccmd", "capture", "-c", str(tmp_path / "attached"), *vkcube],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    launcher = await asyncio.create_subprocess_exec(
+        "renderdoccmd", "capture", "-c", str(tmp_path / "attached"), *vkcube,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    await launcher.wait()
     target = None
     for _ in range(50):
         targets = (await tools("list_capture_targets"))["targets"]

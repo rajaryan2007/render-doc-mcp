@@ -67,10 +67,28 @@ Other clients:
 | `pixel_history` | Every write to a pixel and why fragments failed |
 | `get_buffer_data` | Hex or typed buffer contents |
 | `get_mesh_data` | Decoded vertex inputs or post-transform outputs |
-| `debug_shader` | Step a pixel, vertex or compute invocation |
+| `debug_shader` | Run a pixel, vertex or compute invocation and summarise inputs, outputs and locals |
+| `debug_steps` | Walk the trace with source/disassembly lines; break on a line, watch variables |
+| `debug_variables` | Every source variable in scope at a step |
+| `debug_variable_history` | Each change to one variable and the instruction that made it |
 | `get_debug_messages` | API validation and driver messages |
 | `gpu_timings` | Slowest events by GPU duration |
 | `execute_python` | Run Python against the replay for anything else |
 
 Events are addressed by `event_id` from `list_actions`; tools default to the last
 selected event. Resources are addressed by their integer id.
+
+## Shader debugging
+
+`debug_shader` runs the whole invocation once and keeps the trace, so the other
+`debug_*` tools can move back and forth through it without replaying:
+
+1. `debug_shader(mode="pixel", event_id=..., x=..., y=...)` reports the inputs, the
+   final outputs, locals at the end, and any steps that produced NaN or Inf.
+2. `debug_variable_history(name="normal")` shows where a value went wrong.
+3. `debug_steps(start=..., watch=["normal"])` or `debug_steps(line=42)` shows the
+   instructions around it; `debug_variables(step=...)` shows everything in scope there.
+
+Steps map to source lines when the shader was compiled with debug info, and to
+lines of the `get_shader` disassembly otherwise. Variable names come from the
+shader's debug info or SPIR-V names; registers are available either way.
