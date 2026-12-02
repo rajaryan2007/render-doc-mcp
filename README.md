@@ -62,9 +62,10 @@ Other clients:
 | `get_shader_bindings` | Constant buffer values, resources and samplers per stage |
 | `edit_shader`, `revert_shaders` | Replace a shader with new GLSL/HLSL for the whole frame, and undo it |
 | `list_resources`, `get_resource_usage` | Resources and the events that use them |
+| `get_resource` | One resource with related resources and the calls that created it |
 | `view_texture` | Texture or bound target at an event, returned as an image |
 | `save_texture` | Write a texture to png/jpg/bmp/tga/hdr/exr/dds |
-| `texture_range`, `pick_pixel` | Value range and single texels |
+| `texture_range`, `texture_histogram`, `pick_pixel` | Value range, distribution and single texels |
 | `pixel_history` | Every write to a pixel and why fragments failed |
 | `get_buffer_data` | Hex or typed buffer contents |
 | `get_mesh_data` | Decoded vertex inputs or post-transform outputs |

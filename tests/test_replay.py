@@ -203,3 +203,19 @@ async def test_counters_measure_the_draw(tools, draw):
     assert row["Samples Passed"] > 0
     with pytest.raises(ToolFailed, match="unknown counters"):
         await tools("fetch_counters", names=["No Such Counter"])
+
+
+async def test_resource_details_include_creation(tools, draw):
+    bindings = await tools("get_shader_bindings", event_id=draw["event_id"], stage="pixel")
+    texture = await tools("get_resource", resource_id=bindings["read_only_resources"][0]["resource"]["id"])
+    assert texture["type"] == "Texture"
+    assert texture["creation_calls"][0]["function"] == "vkCreateImage"
+    assert texture["creation_calls"][0]["params"]["CreateInfo"]["format"] == "VK_FORMAT_R8G8B8A8_SRGB"
+    assert texture["events_using"] >= 1
+
+
+async def test_histogram_counts_every_texel(tools, draw):
+    histogram = await tools("texture_histogram", event_id=draw["event_id"], channels="rgb", buckets=8)
+    width, height, _ = (await tools("get_pipeline_state", event_id=draw["event_id"]))["color_targets"][0]["size"]
+    assert len(histogram["buckets"]) == 8
+    assert sum(b["count"] for b in histogram["buckets"]) == width * height * 3

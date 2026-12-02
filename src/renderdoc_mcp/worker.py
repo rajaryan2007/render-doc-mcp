@@ -131,6 +131,7 @@ class Replay:
         self.by_event = {}
         self.ids = {}
         self.names = {}
+        self.resources = {}
         self.textures = {}
         self.buffers = {}
         self.event = None
@@ -166,6 +167,7 @@ class Replay:
         for res in controller.GetResources():
             self.ids[int(res.resourceId)] = res.resourceId
             self.names[int(res.resourceId)] = res.name
+            self.resources[int(res.resourceId)] = res
         self.textures = {int(t.resourceId): t for t in controller.GetTextures()}
         self.buffers = {int(b.resourceId): b for b in controller.GetBuffers()}
         self.index_actions(controller.GetRootActions(), 0, ())
@@ -707,6 +709,34 @@ def get_resource_usage(resource_id):
     }
 
 
+@rpc
+def get_resource(resource_id, max_creation_calls=8):
+    rid = replay.rid(resource_id)
+    desc = replay.resources.get(int(rid))
+    if desc is None:
+        raise RequestError(f"resource {int(rid)} has no description (it was created by edit_shader)")
+    out = {
+        **replay.res(rid),
+        "type": ename(desc.type),
+        "parents": [replay.res(p) for p in desc.parentResources],
+        "derived": [replay.res(d) for d in desc.derivedResources],
+    }
+    if int(rid) in replay.textures:
+        out.update(texture_json(replay.textures[int(rid)]))
+    elif int(rid) in replay.buffers:
+        buf = replay.buffers[int(rid)]
+        out.update(bytes=buf.length, usage=ename(buf.creationFlags), gpu_address=buf.gpuAddress or None)
+    chunks = desc.initialisationChunks
+    out["creation_calls"] = [
+        {"function": replay.sdfile.chunks[i].name, "params": sd_json(replay.sdfile.chunks[i], 0, 4, 32)}
+        for i in chunks[:max_creation_calls]
+    ]
+    if len(chunks) > max_creation_calls:
+        out["more_creation_calls"] = len(chunks) - max_creation_calls
+    out["events_using"] = len(replay.ctl.GetUsage(rid))
+    return out
+
+
 def texture_at(resource_id, event_id, target):
     """Pick an explicit texture, or the color/depth target bound at the event."""
     event_id = replay.seek(event_id)
@@ -761,6 +791,40 @@ def texture_range(resource_id=None, event_id=None, target=None, mip=0, slice=0, 
 
 
 @rpc
+def texture_histogram(resource_id=None, event_id=None, target=None, mip=0, slice=0, sample=0,
+                      channels="rgb", buckets=16, min_value=None, max_value=None):
+    event_id, rid, tex = texture_at(resource_id, event_id, target)
+    if 256 % buckets:
+        raise RequestError("buckets must divide 256 (1, 2, 4, ..., 256)")
+    mask = tuple(c in channels.lower() for c in "rgba")
+    if not any(mask):
+        raise RequestError("channels must name at least one of r, g, b, a")
+    sub = rd.Subresource(mip, slice, sample)
+    if min_value is None or max_value is None:
+        low, high = replay.ctl.GetMinMax(rid, sub, rd.CompType.Typeless)
+        selected = [i for i, on in enumerate(mask) if on]
+        if min_value is None:
+            min_value = min(pixel_json(low, tex.format)[i] for i in selected)
+        if max_value is None:
+            max_value = max(pixel_json(high, tex.format)[i] for i in selected)
+    if max_value <= min_value:
+        max_value = min_value + 1
+    counts = replay.ctl.GetHistogram(rid, sub, rd.CompType.Typeless, min_value, max_value, mask)
+    group = len(counts) // buckets
+    width = (max_value - min_value) / buckets
+    return {
+        "event_id": event_id, "texture": replay.res(rid), "format": tex.format.Name(),
+        "channels": "".join(c for c, on in zip("rgba", mask, strict=True) if on),
+        "range": [min_value, max_value],
+        "buckets": [
+            {"from": min_value + i * width, "to": min_value + (i + 1) * width,
+             "count": sum(counts[i * group:(i + 1) * group])}
+            for i in range(buckets)
+        ],
+    }
+
+
+@rpc
 def pick_pixel(x, y, resource_id=None, event_id=None, target=None, mip=0, slice=0, sample=0):
     event_id, rid, tex = texture_at(resource_id, event_id, target)
     value = replay.ctl.PickPixel(rid, x, y, rd.Subresource(mip, slice, sample), rd.CompType.Typeless)
@@ -787,10 +851,9 @@ def pixel_history(x, y, resource_id=None, event_id=None, target=None, mip=0, sli
 
     history = []
     for mod in mods:
-        action = replay.by_event.get(mod.eventId)
         history.append({
             "event_id": mod.eventId,
-            "action": replay.name(action) if action else None,
+            "action": action_name(mod.eventId),
             "primitive": mod.primitiveID,
             "passed": mod.Passed(),
             "rejected_by": [r for r in REJECTIONS if getattr(mod, r)],

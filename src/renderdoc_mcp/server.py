@@ -305,6 +305,13 @@ async def get_resource_usage(resource_id: int) -> dict[str, Any]:
     return await call("get_resource_usage", resource_id=resource_id)
 
 
+@mcp.tool()
+async def get_resource(resource_id: int, max_creation_calls: int = 8) -> dict[str, Any]:
+    """Describe one resource: type, size and format, related resources (e.g. a view's
+    image, an image's memory), the API calls that created it and how many events use it."""
+    return await call("get_resource", resource_id=resource_id, max_creation_calls=max_creation_calls)
+
+
 @mcp.tool(structured_output=False)
 async def view_texture(
     resource_id: int | None = None,
@@ -369,6 +376,28 @@ async def texture_range(
     return await call(
         "texture_range", resource_id=resource_id, event_id=event_id, target=target,
         mip=mip, slice=slice, sample=sample,
+    )
+
+
+@mcp.tool()
+async def texture_histogram(
+    resource_id: int | None = None,
+    event_id: int | None = None,
+    target: Target = 0,
+    mip: int = 0,
+    slice: int = 0,
+    sample: int = 0,
+    channels: str = "rgb",
+    buckets: int = 16,
+    min_value: float | None = None,
+    max_value: float | None = None,
+) -> dict[str, Any]:
+    """Count texel values of the selected channels into buckets across a range (the
+    texture's own min/max by default). `buckets` must divide 256."""
+    return await call(
+        "texture_histogram", resource_id=resource_id, event_id=event_id, target=target, mip=mip,
+        slice=slice, sample=sample, channels=channels, buckets=buckets, min_value=min_value,
+        max_value=max_value,
     )
 
 
