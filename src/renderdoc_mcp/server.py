@@ -264,6 +264,33 @@ async def get_shader_bindings(
 
 
 @mcp.tool()
+async def edit_shader(
+    source: str,
+    stage: str = "pixel",
+    event_id: int | None = None,
+    entry_point: str = "main",
+    encoding: str | None = None,
+) -> dict[str, Any]:
+    """Compile new source for the shader bound to `stage` at an event and use it in place
+    of the captured shader everywhere in the frame, so its effect shows up in view_texture,
+    pick_pixel, pixel_history and debug_shader.
+
+    `encoding` is GLSL or HLSL (or another encoding the API accepts); by default the
+    captured shader's own language is used when it is textual, otherwise the first
+    accepted one (GLSL for Vulkan). Keep the original interface: same inputs, outputs and
+    bindings. Editing the same shader again replaces the previous edit.
+    """
+    return await call("edit_shader", source=source, stage=stage, event_id=event_id,
+                      entry_point=entry_point, encoding=encoding)
+
+
+@mcp.tool()
+async def revert_shaders(shader_id: int | None = None) -> dict[str, Any]:
+    """Undo edit_shader for one shader (original or edited id), or for every edited shader."""
+    return await call("revert_shaders", shader_id=shader_id)
+
+
+@mcp.tool()
 async def list_resources(
     kind: str | None = None, name_filter: str | None = None, offset: int = 0, limit: int = 200
 ) -> dict[str, Any]:

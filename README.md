@@ -60,6 +60,7 @@ Other clients:
 | `get_pipeline_state` | Shaders, vertex input, viewport, raster, depth/stencil, blend, targets |
 | `get_shader` | Reflection, embedded source and disassembly |
 | `get_shader_bindings` | Constant buffer values, resources and samplers per stage |
+| `edit_shader`, `revert_shaders` | Replace a shader with new GLSL/HLSL for the whole frame, and undo it |
 | `list_resources`, `get_resource_usage` | Resources and the events that use them |
 | `view_texture` | Texture or bound target at an event, returned as an image |
 | `save_texture` | Write a texture to png/jpg/bmp/tga/hdr/exr/dds |

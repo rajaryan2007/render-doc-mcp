@@ -160,3 +160,35 @@ async def test_worker_crash_reopens_capture(tools, opened):
         await tools("execute_python", code="import os; os._exit(1)")
     summary = await tools("capture_summary")
     assert summary["path"] == opened["path"]
+
+
+SOLID_RED = """#version 450
+layout(location = 0) in vec4 texcoord;
+layout(location = 1) in vec3 frag_pos;
+layout(location = 0) out vec4 uFragColor;
+void main() { uFragColor = vec4(1.0, 0.0, 0.0, 1.0); }
+"""
+
+
+async def test_edited_shader_renders_until_reverted(tools, draw):
+    state = await tools("get_pipeline_state", event_id=draw["event_id"])
+    x, y = viewport_center(state)
+    original = await tools("pick_pixel", event_id=draw["event_id"], x=x, y=y)
+
+    edit = await tools("edit_shader", source=SOLID_RED, event_id=draw["event_id"], stage="pixel")
+    assert edit["encoding"] == "GLSL"
+    edited = await tools("pick_pixel", event_id=draw["event_id"], x=x, y=y)
+    assert edited["value"] == pytest.approx([1.0, 0.0, 0.0, 1.0])
+    trace = await tools("debug_shader", mode="pixel", event_id=draw["event_id"], x=x, y=y)
+    assert trace["shader"] == edit["replacement"]
+    assert (await tools("capture_summary"))["edited_shaders"] == [edit["original"]]
+
+    reverted = await tools("revert_shaders")
+    assert reverted["reverted"] == [edit["original"]]
+    restored = await tools("pick_pixel", event_id=draw["event_id"], x=x, y=y)
+    assert restored["value"] == pytest.approx(original["value"])
+
+
+async def test_edit_shader_reports_compile_errors(tools, draw):
+    with pytest.raises(ToolFailed, match="failed to compile"):
+        await tools("edit_shader", source="#version 450\nvoid main() { nope; }", event_id=draw["event_id"])

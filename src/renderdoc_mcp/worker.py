@@ -135,6 +135,7 @@ class Replay:
         self.buffers = {}
         self.event = None
         self.debug = None
+        self.edits = {}  # original shader id -> replacement ResourceId
 
     def close(self):
         if self.controller is not None:
@@ -277,6 +278,7 @@ def capture_summary():
         "resources": len(replay.ids),
         "debug_messages": len(ctl.GetDebugMessages()),
         "current_event": replay.event,
+        "edited_shaders": [replay.res(replay.ids[key]) for key in replay.edits],
     }
 
 
@@ -604,6 +606,73 @@ def get_shader_bindings(event_id=None, stage="pixel", include_contents=True, onl
         "read_write_resources": resources(pipe.GetReadWriteResources(stage, only_used), refl.readWriteResources),
         "samplers": samplers,
     }
+
+
+# ---- shader editing ---------------------------------------------------------
+
+
+def original_shader(rid):
+    """The captured shader behind rid, which may be one of our replacements."""
+    for key, replacement in replay.edits.items():
+        if int(replacement) == int(rid):
+            return replay.ids[key]
+    return rid
+
+
+def refresh():
+    """Replay up to the current event again, after replacements or a full-frame replay."""
+    current, replay.event = replay.event, None
+    replay.seek(current)
+
+
+@rpc
+def edit_shader(source, stage="pixel", event_id=None, entry_point="main", encoding=None):
+    stage = parse_stage(stage)
+    event_id, pipe, _, refl = bound_shader(event_id, stage)
+    ctl = replay.ctl
+    supported = [rd.ShaderEncoding(e) for e in ctl.GetTargetShaderEncodings()]
+    if encoding is None:
+        textual = [e for e in supported if rd.IsTextRepresentation(e)]
+        if not textual:
+            raise RequestError("this API accepts no source-level shader encodings")
+        chosen = refl.encoding if refl.encoding in textual else textual[0]
+    else:
+        chosen = parse_enum(rd.ShaderEncoding, encoding, "shader encoding")
+        if chosen not in supported:
+            raise RequestError(f"{chosen.name} is not accepted here; use one of {[e.name for e in supported]}")
+
+    built, messages = ctl.BuildTargetShader(entry_point, chosen, source.encode(), refl.debugInfo.compileFlags, stage)
+    if not int(built):
+        raise RequestError(f"shader failed to compile:\n{messages}")
+    original = original_shader(pipe.GetShader(stage))
+    previous = replay.edits.pop(int(original), None)
+    if previous is not None:
+        ctl.RemoveReplacement(original)
+        ctl.FreeTargetResource(previous)
+    ctl.ReplaceResource(original, built)
+    replay.edits[int(original)] = built
+    replay.ids[int(built)] = built
+    replay.names[int(built)] = f"Edited {replay.names.get(int(original), int(original))}"
+    refresh()
+    return {"event_id": event_id, "stage": ename(stage), "original": replay.res(original),
+            "replacement": replay.res(built), "encoding": chosen.name, "compiler_output": messages}
+
+
+@rpc
+def revert_shaders(shader_id=None):
+    ctl = replay.ctl
+    if shader_id is None:
+        keys = list(replay.edits)
+    else:
+        keys = [int(original_shader(replay.rid(shader_id)))]
+        if keys[0] not in replay.edits:
+            raise RequestError(f"shader {shader_id} has not been edited")
+    for key in keys:
+        ctl.RemoveReplacement(replay.ids[key])
+        ctl.FreeTargetResource(replay.edits.pop(key))
+    if keys:
+        refresh()
+    return {"reverted": [replay.res(replay.ids[key]) for key in keys]}
 
 
 # ---- resources ----------------------------------------------------------------
@@ -1249,8 +1318,7 @@ def gpu_timings(top=30):
     timings = sorted(((r.value.d if wide else r.value.f, r.eventId) for r in ctl.FetchCounters([counter])),
                      reverse=True)
     # Fetching counters replays the whole frame, so re-select the current event.
-    current, replay.event = replay.event, None
-    replay.seek(current)
+    refresh()
     return {
         "total_ms": sum(t for t, _ in timings) * 1000,
         "events": len(timings),
