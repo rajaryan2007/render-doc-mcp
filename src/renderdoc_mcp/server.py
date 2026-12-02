@@ -608,6 +608,49 @@ async def execute_python(code: str) -> dict[str, Any]:
     return await call("execute_python", code=code)
 
 
+def capture_step(capture_path: str) -> str:
+    if capture_path:
+        return f"Open {capture_path} with open_capture."
+    return "Use the capture that is already open (capture_summary), or ask which .rdc to open."
+
+
+@mcp.prompt()
+def investigate_pixel(x: str, y: str, capture_path: str = "", expected: str = "") -> str:
+    """Find out why a pixel ends up with its final value."""
+    expectation = f" It should look like: {expected}." if expected else ""
+    return f"""Investigate pixel ({x}, {y}) in a RenderDoc capture.{expectation}
+
+1. {capture_step(capture_path)}
+2. Find the last action that writes the frame's final color target (list_actions with
+   kinds ["Drawcall", "Dispatch", "Clear", "Copy"]), then run pixel_history at ({x}, {y}).
+3. For the event that produced the wrong value, check why fragments passed or were rejected,
+   then get_pipeline_state and get_shader_bindings for its pixel shader.
+4. debug_shader in pixel mode at ({x}, {y}) for that event (pass the primitive from
+   pixel_history when several fragments land there). Look at outputs and nan_or_inf_steps,
+   follow suspicious values back with debug_variable_history, and use debug_steps and
+   debug_variables around the step where a value first goes wrong.
+5. If a fix is clear, try it with edit_shader and confirm with pick_pixel or view_texture,
+   then revert_shaders.
+
+Report the event, the shader line or instruction responsible, and the evidence."""
+
+
+@mcp.prompt()
+def profile_frame(capture_path: str = "") -> str:
+    """Find where a frame spends its GPU time."""
+    return f"""Profile the GPU cost of a frame in a RenderDoc capture.
+
+1. {capture_step(capture_path)}
+2. Run gpu_timings to find the most expensive events, and list_actions to see which
+   debug markers (passes) they belong to.
+3. For the top events, fetch_counters with whatever list_counters offers among
+   "Samples Passed", "PS Invocations", "VS Invocations" and "CS Invocations" to tell
+   overdraw, heavy shading and geometry cost apart.
+4. Inspect the worst offenders with get_pipeline_state, get_shader and view_texture.
+
+Report the costliest passes and draws with their timings and the likely reason for each."""
+
+
 def main() -> None:
     mcp.run()
 

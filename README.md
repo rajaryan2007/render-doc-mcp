@@ -83,6 +83,12 @@ Other clients:
 Events are addressed by `event_id` from `list_actions`; tools default to the last
 selected event. Resources are addressed by their integer id.
 
+## Prompts
+
+- `investigate_pixel(x, y, capture_path?, expected?)`: pixel history, then shader
+  debugging and an optional `edit_shader` fix for one pixel.
+- `profile_frame(capture_path?)`: GPU timings and counters for the costliest passes.
+
 ## Shader debugging
 
 `debug_shader` runs the whole invocation once and keeps the trace, so the other

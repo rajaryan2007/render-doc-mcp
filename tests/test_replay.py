@@ -237,3 +237,4 @@ async def test_export_xml(tools, opened, tmp_path):
     text = (tmp_path / "frame.xml").read_text()
     assert text.startswith("<?xml")
     assert "vkCmdDraw" in text
+
