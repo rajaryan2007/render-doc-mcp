@@ -1,0 +1,14 @@
+[project]
+name = "renderdoc-mcp"
+version = "0.1.0"
+description = "MCP server exposing RenderDoc capture and replay analysis"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["mcp>=2.3"]
+
+[project.scripts]
+renderdoc-mcp = "renderdoc_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
