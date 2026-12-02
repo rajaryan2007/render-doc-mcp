@@ -74,6 +74,7 @@ Other clients:
 | `debug_variable_history` | Each change to one variable and the instruction that made it |
 | `get_debug_messages` | API validation and driver messages |
 | `gpu_timings` | Slowest events by GPU duration |
+| `list_counters`, `fetch_counters` | Any GPU counter per event, sortable |
 | `execute_python` | Run Python against the replay for anything else |
 
 Events are addressed by `event_id` from `list_actions`; tools default to the last

@@ -192,3 +192,14 @@ async def test_edited_shader_renders_until_reverted(tools, draw):
 async def test_edit_shader_reports_compile_errors(tools, draw):
     with pytest.raises(ToolFailed, match="failed to compile"):
         await tools("edit_shader", source="#version 450\nvoid main() { nope; }", event_id=draw["event_id"])
+
+
+async def test_counters_measure_the_draw(tools, draw):
+    names = [c["name"] for c in (await tools("list_counters"))["counters"]]
+    assert "Input Vertices Read" in names
+    counters = await tools("fetch_counters", names=["Input Vertices Read", "Samples Passed"])
+    row = next(e for e in counters["events"] if e["event_id"] == draw["event_id"])
+    assert row["Input Vertices Read"] == draw["num_indices"]
+    assert row["Samples Passed"] > 0
+    with pytest.raises(ToolFailed, match="unknown counters"):
+        await tools("fetch_counters", names=["No Such Counter"])

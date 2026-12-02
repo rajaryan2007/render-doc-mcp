@@ -526,6 +526,27 @@ async def gpu_timings(top: int = 30) -> dict[str, Any]:
 
 
 @mcp.tool()
+async def list_counters(name_filter: str | None = None) -> dict[str, Any]:
+    """List the GPU counters the replay device offers: generic ones such as
+    "GPU Duration", "Samples Passed" or "PS Invocations", plus vendor counters."""
+    return await call("list_counters", name_filter=name_filter)
+
+
+@mcp.tool()
+async def fetch_counters(
+    names: list[str],
+    start_event: int | None = None,
+    end_event: int | None = None,
+    sort_by: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Measure the named counters for every event by replaying the frame, optionally
+    limited to an event range and sorted (descending) by one counter."""
+    return await call("fetch_counters", names=names, start_event=start_event, end_event=end_event,
+                      sort_by=sort_by, limit=limit)
+
+
+@mcp.tool()
 async def execute_python(code: str) -> dict[str, Any]:
     """Run Python inside the replay process for anything the other tools do not cover.
 

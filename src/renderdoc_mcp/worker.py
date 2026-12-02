@@ -1308,25 +1308,76 @@ def get_debug_messages(min_severity="info", limit=200):
     }
 
 
-@rpc
-def gpu_timings(top=30):
+def counter_value(desc, value):
+    if ename(desc.resultType) == "Float":
+        return value.d if desc.resultByteWidth == 8 else value.f
+    return value.u64 if desc.resultByteWidth == 8 else value.u32
+
+
+def fetch(counters):
+    """Per-event values for the given counters: {event_id: [value per counter]}."""
     ctl = replay.ctl
-    counter = rd.GPUCounter.EventGPUDuration
-    if counter not in ctl.EnumerateCounters():
-        raise RequestError("the replay device does not report per-event GPU durations")
-    wide = ctl.DescribeCounter(counter).resultByteWidth == 8
-    timings = sorted(((r.value.d if wide else r.value.f, r.eventId) for r in ctl.FetchCounters([counter])),
-                     reverse=True)
+    descriptions = [ctl.DescribeCounter(c) for c in counters]
+    index = {int(c): i for i, c in enumerate(counters)}
+    values = {}
+    for result in ctl.FetchCounters(counters):
+        i = index[int(result.counter)]
+        values.setdefault(result.eventId, [None] * len(counters))[i] = counter_value(descriptions[i], result.value)
     # Fetching counters replays the whole frame, so re-select the current event.
     refresh()
+    return values
+
+
+def action_name(event_id):
+    action = replay.by_event.get(event_id)
+    return replay.name(action) if action else None
+
+
+@rpc
+def list_counters(name_filter=None):
+    ctl = replay.ctl
+    needle = name_filter.lower() if name_filter else None
+    counters = []
+    for counter in ctl.EnumerateCounters():
+        desc = ctl.DescribeCounter(counter)
+        if needle and needle not in desc.name.lower() and needle not in desc.category.lower():
+            continue
+        counters.append({"name": desc.name, "category": desc.category, "unit": ename(desc.unit),
+                         "description": desc.description})
+    return {"counters": counters}
+
+
+@rpc
+def fetch_counters(names, start_event=None, end_event=None, sort_by=None, limit=100):
+    ctl = replay.ctl
+    available = {ctl.DescribeCounter(c).name.lower(): c for c in ctl.EnumerateCounters()}
+    missing = [n for n in names if n.lower() not in available]
+    if missing:
+        raise RequestError(f"unknown counters {missing}; list_counters shows what this GPU offers")
+    counters = [available[n.lower()] for n in names]
+    rows = [
+        {"event_id": eid, "action": action_name(eid), **dict(zip(names, values, strict=True))}
+        for eid, values in fetch(counters).items()
+        if (start_event is None or eid >= start_event) and (end_event is None or eid <= end_event)
+    ]
+    if sort_by is not None:
+        if sort_by not in names:
+            raise RequestError(f"sort_by must be one of the fetched counters {names}")
+        rows.sort(key=lambda row: row[sort_by] or 0, reverse=True)
+    units = {n: ename(ctl.DescribeCounter(c).unit) for n, c in zip(names, counters, strict=True)}
+    return {"units": units, "total_events": len(rows), "events": rows[:limit]}
+
+
+@rpc
+def gpu_timings(top=30):
+    counter = rd.GPUCounter.EventGPUDuration
+    if counter not in replay.ctl.EnumerateCounters():
+        raise RequestError("the replay device does not report per-event GPU durations")
+    timings = sorted(((values[0], eid) for eid, values in fetch([counter]).items()), reverse=True)
     return {
         "total_ms": sum(t for t, _ in timings) * 1000,
         "events": len(timings),
-        "slowest": [
-            {"event_id": eid, "ms": t * 1000,
-             "action": replay.name(replay.by_event[eid]) if eid in replay.by_event else None}
-            for t, eid in timings[:top]
-        ],
+        "slowest": [{"event_id": eid, "ms": t * 1000, "action": action_name(eid)} for t, eid in timings[:top]],
     }
 
 
