@@ -1,4 +1,5 @@
 import base64
+import json
 import struct
 
 import pytest
@@ -219,3 +220,20 @@ async def test_histogram_counts_every_texel(tools, draw):
     width, height, _ = (await tools("get_pipeline_state", event_id=draw["event_id"]))["color_targets"][0]["size"]
     assert len(histogram["buckets"]) == 8
     assert sum(b["count"] for b in histogram["buckets"]) == width * height * 3
+
+
+async def test_inspect_capture_file_without_replay(tools, capture):
+    result = await tools.raw("inspect_capture_file", path=capture["captures"][0]["path"], thumbnail_size=128)
+    info = json.loads(result.content[0].text)
+    assert info["api"] == "Vulkan"
+    assert info["local_replay"] == "Supported"
+    png = base64.b64decode(next(c for c in result.content if c.type == "image").data)
+    assert max(struct.unpack(">II", png[16:24])) == 128
+
+
+async def test_export_xml(tools, opened, tmp_path):
+    exported = await tools("export_capture", path=str(tmp_path / "frame.xml"))
+    assert exported["format"] == "xml"
+    text = (tmp_path / "frame.xml").read_text()
+    assert text.startswith("<?xml")
+    assert "vkCmdDraw" in text

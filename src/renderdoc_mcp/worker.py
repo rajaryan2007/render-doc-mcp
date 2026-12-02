@@ -5,6 +5,7 @@ qrenderdoc headless with this script. It connects back over a Unix socket and
 answers newline-delimited JSON requests until the socket closes.
 """
 
+import base64
 import contextlib
 import io
 import json
@@ -249,6 +250,45 @@ def open_capture(path):
 def close_capture():
     replay.close()
     return {"closed": True}
+
+
+@rpc
+def inspect_capture_file(path, thumbnail_size=512):
+    path = os.path.abspath(os.path.expanduser(path))
+    cap = rd.OpenCaptureFile()
+    try:
+        result = cap.OpenFile(path, "", None)
+        if not result.OK():
+            raise RequestError(f"cannot open {path}: {result.Message()}")
+        thumbnail = cap.GetThumbnail(rd.FileType.PNG, thumbnail_size)
+        return {
+            "path": path,
+            "api": cap.DriverName(),
+            "machine": cap.RecordedMachineIdent(),
+            "local_replay": ename(cap.LocalReplaySupport()),
+            "has_callstacks": cap.HasCallstacks(),
+            "bytes": os.path.getsize(path),
+            "thumbnail_png": base64.b64encode(thumbnail.data).decode() if thumbnail.data else None,
+        }
+    finally:
+        cap.Shutdown()
+
+
+@rpc
+def export_capture(path, format=None):
+    replay.require_open()
+    path = os.path.abspath(os.path.expanduser(path))
+    formats = {f.extension: f for f in replay.cap.GetCaptureFileFormats() if f.convertSupported}
+    if format is None:
+        format = next((ext for ext in sorted(formats, key=len, reverse=True) if path.endswith("." + ext)), None)
+    if format not in formats:
+        raise RequestError(f"format must be one of {sorted(formats)} (or implied by the file extension)")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    result = replay.cap.Convert(path, format, None, None)
+    if not result.OK():
+        raise RequestError(f"export failed: {result.Message()}")
+    return {"path": path, "format": format, "description": formats[format].description,
+            "bytes": os.path.getsize(path)}
 
 
 @rpc

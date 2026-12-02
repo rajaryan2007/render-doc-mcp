@@ -55,6 +55,8 @@ Other clients:
 | `capture_program` | Launch a program, capture frames, open the first one |
 | `list_capture_targets`, `capture_running_program` | Capture from programs already running with RenderDoc injected |
 | `open_capture`, `close_capture`, `capture_summary` | Capture lifetime and overview |
+| `inspect_capture_file` | Metadata and thumbnail of an .rdc without replaying it |
+| `export_capture` | Convert the open capture to xml, zip.xml, chrome.json or rdc |
 | `list_actions` | Draws, dispatches, clears, copies and markers, filterable |
 | `get_api_calls` | Recorded API calls and parameters for an action |
 | `get_pipeline_state` | Shaders, vertex input, viewport, raster, depth/stencil, blend, targets |

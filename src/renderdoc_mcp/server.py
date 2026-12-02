@@ -1,6 +1,7 @@
 """MCP server exposing RenderDoc capture and replay analysis."""
 
 import asyncio
+import base64
 import json
 import os
 import shlex
@@ -188,6 +189,26 @@ async def open_capture(path: str) -> dict[str, Any]:
 async def close_capture() -> dict[str, Any]:
     """Close the open capture and release its replay resources."""
     return await call("close_capture")
+
+
+@mcp.tool(structured_output=False)
+async def inspect_capture_file(path: str, thumbnail_size: int = 512) -> list[Any]:
+    """Read an .rdc file's metadata and thumbnail without opening it for replay."""
+    info = await call("inspect_capture_file", path=path, thumbnail_size=thumbnail_size)
+    thumbnail = info.pop("thumbnail_png")
+    if thumbnail is None:
+        return [json.dumps(info)]
+    return [json.dumps(info), Image(data=base64.b64decode(thumbnail), format="png")]
+
+
+@mcp.tool()
+async def export_capture(
+    path: str, format: Literal["rdc", "xml", "zip.xml", "chrome.json"] | None = None
+) -> dict[str, Any]:
+    """Write the open capture in another format: xml (structured API calls without buffer
+    data, easy to grep), zip.xml (xml plus buffers, re-importable), chrome.json (CPU
+    timings for chrome://tracing) or rdc. The format defaults to the file extension."""
+    return await call("export_capture", path=path, format=format)
 
 
 @mcp.tool()
